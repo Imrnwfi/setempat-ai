@@ -40,6 +40,17 @@ async function jana(ai, prompt, [width, height], rujukan, gaya = true) {
   // Model 9B dahulu. Bila baki kuota hari ini tak cukup untuknya, model 4B jauh lebih murah.
   try { return [await cuba('@cf/black-forest-labs/flux-2-klein-9b'), 'tinggi']; } catch (e) { console.warn('9b', e); return [await cuba('@cf/black-forest-labs/flux-2-klein-4b'), kuota(e) ? 'kuota' : 'ringkas']; }
 }
+/** Cadangan carian YouTube untuk Malaysia, iaitu senarai yang keluar semasa orang menaip. Saluran ini tidak rasmi, jadi null bermaksud ia tidak menjawab. */
+async function cadangan(q) {
+  for (const hos of ['suggestqueries.google.com', 'clients1.google.com']) {
+    try {
+      const r = await fetch(`https://${hos}/complete/search?client=firefox&ds=yt&hl=ms&gl=MY&ie=utf-8&oe=utf-8&q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(4000), cf: { cacheTtl: 3600, cacheEverything: true } });
+      if (!r.ok) throw new Error(r.status);
+      const d = JSON.parse(new TextDecoder().decode(await r.arrayBuffer())); if (Array.isArray(d?.[1])) return d[1].filter((x) => typeof x === 'string').slice(0, 15).map((x) => x.slice(0, 100));
+    } catch (e) { console.warn('carian', hos, String(e)); }
+  }
+  return null;
+}
 const kuota = (e) => /neuron|daily|quota|4006/i.test(String(e?.message || e));
 
 export default {
@@ -50,6 +61,10 @@ export default {
     if (!await samaKunci((req.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.KUNCI)) return ralat('kunci', 401);
     let d; try { d = await req.json(); } catch { return ralat('arahan', 400); }
     if (d?.semak) return Response.json({ sedia: true }, { headers: tajuk }); // ujian sambungan, tidak menggunakan kuota
+    if (Array.isArray(d?.cari)) { // tidak menggunakan kuota AI
+      const q = d.cari.map((x) => String(x).trim().slice(0, 80)).filter(Boolean).slice(0, 8), hasil = await Promise.all(q.map(cadangan));
+      return hasil.some(Boolean) ? Response.json({ cadangan: hasil.map((x) => x || []) }, { headers: tajuk }) : ralat('carian', 502);
+    }
     const arahan = String(d?.arahan || '').trim().slice(0, 1500); const ikon = d?.mod === 'ikon';
     if (ikon ? !d.rujukan : !arahan) return ralat('arahan', 400);
     let rujukan = null;

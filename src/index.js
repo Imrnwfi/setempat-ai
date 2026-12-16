@@ -26,9 +26,14 @@ async function kembangkan(ai, arahan) {
   }
   return arahan;
 }
-async function jana(ai, prompt, [width, height], rujukan) {
+const KUNCI_LATAR = { hijau: 'vivid pure green #00B140', merah: 'vivid pure magenta #FF00C8' };
+async function arahanIkon(ai, ubah, kunci) {
+  if (ubah) try { ubah = String((await ai.run('@cf/meta/llama-3.1-8b-instruct-fp8', { max_tokens: 80, messages: [{ role: 'system', content: 'Translate this design change request to English. Output only the translation.' }, { role: 'user', content: ubah }] })).response || '').trim() || ubah; } catch { /* guna teks asal */ }
+  return `Turn the flat icon in image 0 into one polished 3D icon. Keep the same symbol, the same parts, proportions, arrangement and colours, so it is instantly recognisable as the same icon. Give every shape real thickness with softly rounded bevelled edges, a smooth satin plastic surface, gentle highlights on the upper left edges and soft shading on the lower right, and slight depth between overlapping parts. ${ubah ? `Apply this change: ${ubah}. ` : ''}The camera looks straight at the icon from a very slight angle above. Neutral white studio light; the background does not tint the icon. The single icon is centred and fills about 80 percent of the square frame, with nothing else around it. The whole background is one perfectly flat, even ${KUNCI_LATAR[kunci] || KUNCI_LATAR.hijau}, with no gradient, no floor and no shadow. Do not add any text, letters or extra objects that are not in image 0. High-quality modern 3D app icon render.`;
+}
+async function jana(ai, prompt, [width, height], rujukan, gaya = true) {
   const cuba = async (model) => {
-    const f = new FormData(); f.append('prompt', rujukan ? `${prompt} Match the art style, line work, colouring and the main character's look of image 0.` : prompt); f.append('width', String(width)); f.append('height', String(height));
+    const f = new FormData(); f.append('prompt', rujukan && gaya ? `${prompt} Match the art style, line work, colouring and the main character's look of image 0.` : prompt); f.append('width', String(width)); f.append('height', String(height));
     if (rujukan) f.append('input_image_0', rujukan);
     const r = new Response(f); return (await ai.run(model, { multipart: { body: r.body, contentType: r.headers.get('content-type') } })).image;
   };
@@ -45,11 +50,13 @@ export default {
     if (!await samaKunci((req.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.KUNCI)) return ralat('kunci', 401);
     let d; try { d = await req.json(); } catch { return ralat('arahan', 400); }
     if (d?.semak) return Response.json({ sedia: true }, { headers: tajuk }); // ujian sambungan, tidak menggunakan kuota
-    const arahan = String(d?.arahan || '').trim().slice(0, 1500); if (!arahan) return ralat('arahan', 400);
+    const arahan = String(d?.arahan || '').trim().slice(0, 1500); const ikon = d?.mod === 'ikon';
+    if (ikon ? !d.rujukan : !arahan) return ralat('arahan', 400);
     let rujukan = null;
     if (d.rujukan) { try { if (d.rujukan.length > 900000) throw 0; rujukan = new Blob([Uint8Array.from(atob(d.rujukan), (c) => c.charCodeAt(0))], { type: 'image/jpeg' }); } catch { return ralat('arahan', 400); } }
     try {
-      const [gambar, model] = await jana(env.AI, await kembangkan(env.AI, arahan), Object.hasOwn(SAIZ, d.saiz) ? SAIZ[d.saiz] : SAIZ['1:1'], rujukan);
+      const [gambar, model] = ikon ? await jana(env.AI, await arahanIkon(env.AI, arahan.slice(0, 200), d.kunci), [1024, 1024], rujukan, false)
+        : await jana(env.AI, await kembangkan(env.AI, arahan), Object.hasOwn(SAIZ, d.saiz) ? SAIZ[d.saiz] : SAIZ['1:1'], rujukan);
       const b = Uint8Array.from(atob(gambar), (c) => c.charCodeAt(0));
       return new Response(b, { headers: { ...tajuk, 'Content-Type': b[0] === 0x89 ? 'image/png' : 'image/jpeg', 'Cache-Control': 'no-store', 'X-Model': model } });
     } catch (e) { console.error(e); return kuota(e) ? ralat('kuota', 429) : ralat('model', 502); }

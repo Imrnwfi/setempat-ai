@@ -65,6 +65,50 @@ async function maklumat(teks) {
     return { tajuk: String(d.title || '').slice(0, 200), pencipta: String(d.author_name || '').slice(0, 80), url };
   } catch (e) { console.warn('maklumat', String(e)); return null; }
 }
+/** Ikon app: daripada link (termasuk lencongan ke Play Store atau App Store) dan carian nama di App Store Malaysia. */
+const ENTITI = { amp: '&', quot: '"', '#39': "'", '#x27': "'", lt: '<', gt: '>' }, nyah = (s) => s.replace(/&(amp|quot|#39|#x27|lt|gt);/g, (_, k) => ENTITI[k]);
+const ambil = (u, lain = {}) => fetch(u, { signal: AbortSignal.timeout(6000), headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36', 'Accept-Language': 'ms-MY,en;q=0.8' }, ...lain });
+function alamat(teks, asas) { try { const u = new URL(teks, asas); if (u.protocol === 'http:') u.protocol = 'https:'; return u.protocol === 'https:' && !u.port && /\.[a-z][a-z\d-]*$/i.test(u.hostname) ? u : null; } catch { return null; } }
+async function badan(r, had) { const b = []; let n = 0; if (!r.body) return new Uint8Array(); const p = r.body.getReader(); while (n < had) { const { done, value } = await p.read(); if (done) break; b.push(value); n += value.length; } p.cancel().catch(() => {}); const h = new Uint8Array(n); let i = 0; for (const x of b) { h.set(x, i); i += x.length; } return h; }
+const atribut = (tag, nama) => nyah(tag.match(new RegExp(`\\s${nama}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))?.slice(1).find(Boolean) || '');
+const meta = (html, nama) => { for (const t of html.match(/<meta\b[^>]*>/gi) || []) if ([atribut(t, 'property'), atribut(t, 'name')].includes(nama)) return atribut(t, 'content'); return ''; };
+async function appStore(tanya) {
+  try { const r = await ambil(`https://itunes.apple.com/${tanya}`, { cf: { cacheTtl: 86400, cacheEverything: true } }); if (!r.ok) throw new Error(r.status); return ((await r.json()).results || []).filter((x) => x.artworkUrl512 || x.artworkUrl100).map((x) => ({ nama: String(x.trackName || '').slice(0, 60), url: String(x.artworkUrl512 || x.artworkUrl100).replace(/\d+x\d+bb/, '192x192bb') })); } catch (e) { console.warn('appstore', String(e)); return []; }
+}
+async function playStore(id) {
+  try { const r = await ambil(`https://play.google.com/store/apps/details?id=${encodeURIComponent(id)}&hl=ms&gl=MY`, { cf: { cacheTtl: 86400, cacheEverything: true } }); if (!r.ok) throw new Error(r.status); const h = new TextDecoder().decode(await badan(r, 900000)), g = meta(h, 'og:image'); return g ? [{ nama: meta(h, 'og:title').split(/ [-–] /)[0].slice(0, 60), url: `${g.replace(/=[^/]*$/, '')}=w192` }] : []; } catch (e) { console.warn('play', String(e)); return []; }
+}
+function kedai(u) {
+  if (u.hostname === 'play.google.com') { const id = u.searchParams.get('id'); return /^[\w.]+$/.test(id || '') ? playStore(id) : null; }
+  if (u.hostname === 'apps.apple.com' || u.hostname === 'itunes.apple.com') { const id = u.pathname.match(/\/id(\d+)/)?.[1]; return id ? appStore(`lookup?id=${id}&country=my`) : null; }
+  return null;
+}
+async function ikonLink(teks) {
+  let u = alamat(teks); if (!u) return [];
+  try {
+    for (let i = 0; i < 6; i++) {
+      const k = kedai(u); if (k) return await k;
+      const r = await ambil(u.href, { redirect: 'manual' }), l = r.status >= 300 && r.status < 400 && r.headers.get('Location');
+      if (l) { const pakej = l.match(/^(?:market:\/\/details\?id=|intent:.*;package=)([\w.]+)/)?.[1]; if (pakej) return await playStore(pakej); const v = alamat(l, u); if (!v) return []; u = v; continue; }
+      if (!/html/i.test(r.headers.get('Content-Type') || '')) return [];
+      const html = new TextDecoder().decode(await badan(r, 600000)), epal = meta(html, 'apple-itunes-app').match(/app-id=(\d+)/)?.[1] || html.match(/(?:apps|itunes)\.apple\.com\/[^"'\s<>]*?\/id(\d+)/)?.[1], play = html.match(/play\.google\.com\/store\/apps\/details\?(?:[^"'\s<>]*?&(?:amp;)?)?id=([\w.]+)/)?.[1];
+      const daripada = (await Promise.all([epal ? appStore(`lookup?id=${epal}&country=my`) : [], play ? playStore(play) : []])).flat();
+      const besar = (t) => (/apple-touch-icon/i.test(atribut(t, 'rel')) ? 180 : parseInt(atribut(t, 'sizes'), 10) || 0), tag = (html.match(/<link\b[^>]*>/gi) || []).filter((t) => /\b(apple-touch-icon(-precomposed)?|icon)\b/i.test(atribut(t, 'rel')) && atribut(t, 'href') && besar(t) >= 96).sort((a, b) => besar(b) - besar(a))[0];
+      const g = alamat(tag ? atribut(tag, 'href') : '/apple-touch-icon.png', u); return [...daripada, ...(g ? [{ nama: u.hostname.replace(/^www\./, ''), url: g.href }] : [])];
+    }
+  } catch (e) { console.warn('ikon', String(e)); }
+  return [];
+}
+async function gambarIkon(x) {
+  try {
+    const r = await ambil(x.url, { cf: { cacheTtl: 86400, cacheEverything: true } }), jenis = (r.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase(); if (!r.ok || !['image/png', 'image/jpeg', 'image/webp'].includes(jenis)) return null;
+    const b = await badan(r, 400001); if (!b.length || b.length > 400000) return null; let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return { nama: x.nama, gambar: `data:${jenis};base64,${btoa(s)}` };
+  } catch (e) { console.warn('gambar ikon', String(e)); return null; }
+}
+async function cariIkon({ link, nama }) {
+  const n = String(nama || '').trim().slice(0, 60), [a, b] = await Promise.all([link ? ikonLink(String(link).slice(0, 500)) : [], n ? appStore(`search?term=${encodeURIComponent(n)}&entity=software&country=my&limit=5`) : []]), ada = new Set();
+  return (await Promise.all([...a, ...b].filter((x) => !ada.has(x.url) && ada.add(x.url)).slice(0, 6).map(gambarIkon))).filter(Boolean);
+}
 const kuota = (e) => /neuron|daily|quota|4006/i.test(String(e?.message || e));
 
 export default {
@@ -80,6 +124,7 @@ export default {
       return hasil.some(Boolean) ? Response.json({ cadangan: hasil.map((x) => x || []) }, { headers: tajuk }) : ralat('carian', 502);
     }
     if (Array.isArray(d?.maklumat)) return Response.json({ maklumat: await Promise.all(d.maklumat.slice(0, 10).map((x) => maklumat(String(x).slice(0, 300)))) }, { headers: tajuk });
+    if (d?.ikon && typeof d.ikon === 'object') return Response.json({ ikon: await cariIkon(d.ikon) }, { headers: tajuk }); // tidak menggunakan kuota AI
     const arahan = String(d?.arahan || '').trim().slice(0, 1500); const ikon = d?.mod === 'ikon';
     if (ikon ? !d.rujukan : !arahan) return ralat('arahan', 400);
     let rujukan = null;

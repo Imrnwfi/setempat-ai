@@ -51,6 +51,20 @@ async function cadangan(q) {
   }
   return null;
 }
+/** Tajuk dan pencipta video daripada oEmbed rasmi YouTube dan TikTok. Hanya link dua laman ini diterima. */
+async function maklumat(teks) {
+  try {
+    let u = new URL(teks); const pendek = u.hostname === 'vt.tiktok.com' || u.hostname === 'vm.tiktok.com' || (u.hostname === 'www.tiktok.com' && u.pathname.startsWith('/t/'));
+    if (u.protocol !== 'https:' || !(pendek || u.hostname === 'www.youtube.com' || u.hostname === 'www.tiktok.com')) return null;
+    for (let i = 0; pendek && i < 3 && !/\/(video|photo)\/\d+/.test(u.pathname); i++) { // link pendek: ikut lencongan, dalam tiktok.com sahaja
+      const l = (await fetch(u.href, { redirect: 'manual', signal: AbortSignal.timeout(5000) })).headers.get('Location'); if (!l) break;
+      const v = new URL(l, u); if (v.protocol !== 'https:' || !/(^|\.)tiktok\.com$/.test(v.hostname)) break; u = v;
+    }
+    const url = `https://${u.hostname}${u.pathname}${u.hostname === 'www.youtube.com' ? u.search : ''}`, asas = u.hostname === 'www.youtube.com' ? 'https://www.youtube.com/oembed?format=json&url=' : 'https://www.tiktok.com/oembed?url=';
+    const r = await fetch(asas + encodeURIComponent(url), { signal: AbortSignal.timeout(5000), cf: { cacheTtl: 86400, cacheEverything: true } }), d = r.ok ? await r.json() : {};
+    return { tajuk: String(d.title || '').slice(0, 200), pencipta: String(d.author_name || '').slice(0, 80), url };
+  } catch (e) { console.warn('maklumat', String(e)); return null; }
+}
 const kuota = (e) => /neuron|daily|quota|4006/i.test(String(e?.message || e));
 
 export default {
@@ -65,6 +79,7 @@ export default {
       const q = d.cari.map((x) => String(x).trim().slice(0, 80)).filter(Boolean).slice(0, 8), hasil = await Promise.all(q.map(cadangan));
       return hasil.some(Boolean) ? Response.json({ cadangan: hasil.map((x) => x || []) }, { headers: tajuk }) : ralat('carian', 502);
     }
+    if (Array.isArray(d?.maklumat)) return Response.json({ maklumat: await Promise.all(d.maklumat.slice(0, 10).map((x) => maklumat(String(x).slice(0, 300)))) }, { headers: tajuk });
     const arahan = String(d?.arahan || '').trim().slice(0, 1500); const ikon = d?.mod === 'ikon';
     if (ikon ? !d.rujukan : !arahan) return ralat('arahan', 400);
     let rujukan = null;

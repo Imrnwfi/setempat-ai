@@ -1,8 +1,9 @@
 // Penghubung kecil antara Setempat dengan Cloudflare Workers AI, dipasang dalam akaun Cloudflare pengguna sendiri.
-// Ia menterjemah arahan Melayu, menjana satu gambar, dan tidak menyimpan apa-apa.
+// Ia mengembangkan arahan Melayu kepada arahan Inggeris yang terperinci, menjana satu gambar, dan tidak menyimpan apa-apa.
 const ASAL = 'https://imrnwfi.github.io';
-const SAIZ = { '1:1': [1024, 1024], '16:9': [1344, 768], '9:16': [768, 1344], '4:5': [896, 1120] };
-const tajuk = { 'Access-Control-Allow-Origin': ASAL, 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'POST, OPTIONS', Vary: 'Origin' };
+// Kira-kira 2 megapiksel: butiran wajah dan tulisan lebih kemas, dengan kos hampir sama seperti 1 megapiksel.
+const SAIZ = { '1:1': [1440, 1440], '16:9': [1920, 1088], '9:16': [1088, 1920], '4:5': [1280, 1600] };
+const tajuk = { 'Access-Control-Allow-Origin': ASAL, 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Expose-Headers': 'X-Model', Vary: 'Origin' };
 const ralat = (kod, status) => Response.json({ ralat: kod }, { status, headers: tajuk });
 
 async function samaKunci(a, b) {
@@ -10,27 +11,29 @@ async function samaKunci(a, b) {
   const [x, y] = await Promise.all([h(a), h(b)]);
   return x.reduce((j, v, i) => j | (v ^ y[i]), 0) === 0;
 }
-async function terjemah(ai, arahan) {
-  try {
-    const r = await ai.run('@cf/meta/llama-3.1-8b-instruct-fp8', {
-      max_tokens: 160,
-      messages: [
-        { role: 'system', content: 'Rewrite the user\'s image idea (Malay or English) as one vivid English image description under 60 words. Keep every object and any quoted words they mention. Never add people, text, logos or brands they did not ask for. Output only the description.' },
-        { role: 'user', content: arahan },
-      ],
-    });
-    return String(r.response || '').trim() || arahan;
-  } catch { return arahan; }
-}
-async function jana(ai, prompt, [width, height]) {
-  try {
-    const f = new FormData(); f.append('prompt', prompt); f.append('width', String(width)); f.append('height', String(height));
-    const r = new Response(f);
-    return (await ai.run('@cf/black-forest-labs/flux-2-klein-4b', { multipart: { body: r.body, contentType: r.headers.get('content-type') } })).image;
-  } catch (e) {
-    if (kuota(e)) throw e;
-    return (await ai.run('@cf/black-forest-labs/flux-1-schnell', { prompt: prompt.slice(0, 2048), steps: 4 })).image; // model sandaran, gambar segi empat sama
+// FLUX.2 klein melukis tepat apa yang ditulis dan tidak menambah apa-apa, jadi idea ringkas mesti dikembangkan dahulu.
+const PENULIS = `You write prompts for the FLUX.2 image model, which draws exactly what it is told and adds nothing by itself. Turn the user's idea (Malay or English) into one finished prompt in English.
+Write 120 to 180 words of flowing prose, like a novelist, not a keyword list. Order: the main subject and what they are doing; face, expression, hair, clothes and hands when there is a person; the setting with three or four concrete background objects; the composition and camera angle; the light (source, direction, softness); the colours; and last, the art style in one precise sentence.
+Keep everything the user asked for and never contradict it. If the user names a style, use it. If not, choose the style that suits the idea best: a photograph for real things, or polished modern anime key art with clean confident line work, soft cel shading and a richly detailed background for characters and stories.
+If words must appear in the image, put them in double quotes exactly as the user wrote them and say where they are. Otherwise do not mention text at all. Malaysian places, food and clothes must be described accurately.
+Output only the prompt.`;
+async function kembangkan(ai, arahan) {
+  for (const model of ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fp8']) {
+    try {
+      const r = await ai.run(model, { max_tokens: 420, temperature: 0.6, messages: [{ role: 'system', content: PENULIS }, { role: 'user', content: arahan }] }), t = String(r.response || '').trim();
+      if (t.length > 40) return t;
+    } catch (e) { console.warn(model, e); }
   }
+  return arahan;
+}
+async function jana(ai, prompt, [width, height], rujukan) {
+  const cuba = async (model) => {
+    const f = new FormData(); f.append('prompt', rujukan ? `${prompt} Match the art style, line work, colouring and the main character's look of image 0.` : prompt); f.append('width', String(width)); f.append('height', String(height));
+    if (rujukan) f.append('input_image_0', rujukan);
+    const r = new Response(f); return (await ai.run(model, { multipart: { body: r.body, contentType: r.headers.get('content-type') } })).image;
+  };
+  // Model 9B dahulu. Bila baki kuota hari ini tak cukup untuknya, model 4B jauh lebih murah.
+  try { return [await cuba('@cf/black-forest-labs/flux-2-klein-9b'), 'tinggi']; } catch (e) { console.warn('9b', e); return [await cuba('@cf/black-forest-labs/flux-2-klein-4b'), kuota(e) ? 'kuota' : 'ringkas']; }
 }
 const kuota = (e) => /neuron|daily|quota|4006/i.test(String(e?.message || e));
 
@@ -42,12 +45,13 @@ export default {
     if (!await samaKunci((req.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.KUNCI)) return ralat('kunci', 401);
     let d; try { d = await req.json(); } catch { return ralat('arahan', 400); }
     if (d?.semak) return Response.json({ sedia: true }, { headers: tajuk }); // ujian sambungan, tidak menggunakan kuota
-    const arahan = String(d?.arahan || '').trim().slice(0, 500); if (!arahan) return ralat('arahan', 400);
+    const arahan = String(d?.arahan || '').trim().slice(0, 1500); if (!arahan) return ralat('arahan', 400);
+    let rujukan = null;
+    if (d.rujukan) { try { if (d.rujukan.length > 900000) throw 0; rujukan = new Blob([Uint8Array.from(atob(d.rujukan), (c) => c.charCodeAt(0))], { type: 'image/jpeg' }); } catch { return ralat('arahan', 400); } }
     try {
-      const prompt = await terjemah(env.AI, arahan);
-      const gambar = await jana(env.AI, prompt, Object.hasOwn(SAIZ, d.saiz) ? SAIZ[d.saiz] : SAIZ['1:1']);
+      const [gambar, model] = await jana(env.AI, await kembangkan(env.AI, arahan), Object.hasOwn(SAIZ, d.saiz) ? SAIZ[d.saiz] : SAIZ['1:1'], rujukan);
       const b = Uint8Array.from(atob(gambar), (c) => c.charCodeAt(0));
-      return new Response(b, { headers: { ...tajuk, 'Content-Type': b[0] === 0x89 ? 'image/png' : 'image/jpeg', 'Cache-Control': 'no-store' } });
+      return new Response(b, { headers: { ...tajuk, 'Content-Type': b[0] === 0x89 ? 'image/png' : 'image/jpeg', 'Cache-Control': 'no-store', 'X-Model': model } });
     } catch (e) { console.error(e); return kuota(e) ? ralat('kuota', 429) : ralat('model', 502); }
   },
 };

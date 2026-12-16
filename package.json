@@ -1,0 +1,13 @@
+{
+  "name": "setempat-ai",
+  "private": true,
+  "type": "module",
+  "scripts": { "deploy": "wrangler deploy" },
+  "devDependencies": { "wrangler": "^4.0.0" },
+  "cloudflare": {
+    "bindings": {
+      "KUNCI": { "description": "Reka kata laluan sendiri, sekurang-kurangnya 8 aksara. Isi yang sama dalam Setempat." },
+      "AI": { "description": "Workers AI, untuk menjana gambar." }
+    }
+  }
+}

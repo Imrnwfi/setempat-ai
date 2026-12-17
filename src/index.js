@@ -127,6 +127,24 @@ async function gambarIkon(teks) {
     return new Response(r.body, { headers: { ...tajuk, 'Content-Type': jenis, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' } });
   } catch (e) { console.warn('gambar ikon', String(e)); return ralat('gambar', 502); }
 }
+/** Telegram: token bot kekal dalam rahsia Cloudflare (TELEGRAM_BOT). App hanya menghantar teks dan id channel. */
+async function telegram(token, d) {
+  if (!token) return ralat('telegram-belum', 503);
+  const panggil = async (kaedah, badan) => {
+    let r; try { r = await (await fetch(`https://api.telegram.org/bot${token}/${kaedah}`, badan instanceof FormData ? { method: 'POST', body: badan, signal: AbortSignal.timeout(15000) } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(badan || {}), signal: AbortSignal.timeout(10000) })).json(); } catch { throw ralat('telegram', 502); } // ralat asal tak dicatat sebab ia boleh mengandungi token
+    if (r.ok) return r.result; console.warn('telegram', kaedah, r.error_code, r.description);
+    throw r.error_code === 401 || r.error_code === 404 ? ralat('telegram-token', 502) : r.error_code === 429 ? ralat('telegram-had', 429) : r.error_code === 409 ? ralat('telegram-webhook', 409) : r.error_code === 403 || /chat|rights|admin/i.test(r.description || '') ? ralat('telegram-channel', 404) : ralat('telegram', 502);
+  };
+  try {
+    if (d.channel === true) { // channel yang baru menambah bot ini sebagai admin, atau baru ada post
+      const ada = new Map(); for (const u of await panggil('getUpdates', { limit: 100 })) { const x = u.my_chat_member || u.channel_post, c = x?.chat; if (c?.type !== 'channel') continue; if (u.my_chat_member && x.new_chat_member?.status !== 'administrator') ada.delete(c.id); else ada.set(c.id, { id: String(c.id), nama: String(c.title || '').slice(0, 100) }); }
+      return Response.json({ bot: String((await panggil('getMe')).username || ''), channel: [...ada.values()] }, { headers: tajuk });
+    }
+    const ke = String(d.ke || ''), teks = String(d.teks || ''); if (!/^-100\d{5,15}$/.test(ke) || !teks.trim()) return ralat('telegram-channel', 400);
+    if (d.fail) { if (teks.length > 1e6) return ralat('telegram', 413); const f = new FormData(); f.append('chat_id', ke); f.append('document', new Blob([teks], { type: 'text/plain' }), String(d.fail).slice(0, 120)); await panggil('sendDocument', f); } else if (teks.length > 4096) return ralat('telegram', 413); else await panggil('sendMessage', { chat_id: ke, text: teks, link_preview_options: { is_disabled: true } });
+    return Response.json({ hantar: true }, { headers: tajuk });
+  } catch (e) { if (e instanceof Response) return e; throw e; }
+}
 const kuota = (e) => /neuron|daily|quota|4006/i.test(String(e?.message || e));
 
 export default {
@@ -144,6 +162,7 @@ export default {
     if (Array.isArray(d?.maklumat)) return Response.json({ maklumat: await Promise.all(d.maklumat.slice(0, 10).map((x) => maklumat(String(x).slice(0, 300)))) }, { headers: tajuk });
     if (d?.ikon && typeof d.ikon === 'object') return Response.json(await cariIkon(d.ikon), { headers: tajuk }); // tidak menggunakan kuota AI
     if (typeof d?.gambarIkon === 'string') return gambarIkon(d.gambarIkon.slice(0, 1000));
+    if (d?.telegram && typeof d.telegram === 'object') return telegram(env.TELEGRAM_BOT, d.telegram); // tidak menggunakan kuota AI
     const arahan = String(d?.arahan || '').trim().slice(0, 1500); const ikon = d?.mod === 'ikon';
     if (ikon ? !d.rujukan : !arahan) return ralat('arahan', 400);
     let rujukan = null;

@@ -127,6 +127,41 @@ async function gambarIkon(teks) {
     return new Response(r.body, { headers: { ...tajuk, 'Content-Type': jenis, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' } });
   } catch (e) { console.warn('gambar ikon', String(e)); return ralat('gambar', 502); }
 }
+/** Intonasi: AI hanya memilih tag bagi nombor ayat. Teks skrip tak pernah ditulis semula, jadi perkataan dan angka kekal. */
+const TAG = ['excited', 'curious', 'surprised', 'thoughtful', 'serious', 'warmly', 'reassuring', 'confident', 'concerned', 'playful', 'emphatic', 'chuckles', 'sighs', 'short pause'];
+const PENGARAH = `You direct a natural, friendly YouTube narrator. The script is usually in Malay. You get numbered sentences. Choose delivery tags for the sentences where the emotion or pace should change, about one sentence in three. Leave the rest untagged. Match the meaning: good news can be excited, a question can be curious, a risk or warning can be serious or concerned, advice can be warmly or reassuring. Use chuckles and sighs rarely. Never use the same tag twice in a row. Allowed tags: ${TAG.join(', ')}.
+Output only lines in the form number: tag. No other text.
+Example output:
+1: curious
+4: excited
+6: serious`;
+async function intonasi(ai, ayat) {
+  const s = (Array.isArray(ayat) ? ayat : []).slice(0, 40).map((x) => String(x).replace(/\s+/g, ' ').slice(0, 300)); if (!s.length) return ralat('arahan', 400); let habis = false;
+  for (const model of ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fp8']) {
+    try {
+      const r = await ai.run(model, { max_tokens: 400, temperature: 0.4, messages: [{ role: 'system', content: PENGARAH }, { role: 'user', content: s.map((x, i) => `${i + 1}. ${x}`).join('\n') }] }), ada = new Map();
+      for (const m of String(r.response || '').matchAll(/^\W*(\d{1,2})\W+([a-z ]+?)\W*$/gim)) { const n = m[1] - 1, t = m[2].toLowerCase().trim(); if (n >= 0 && n < s.length && TAG.includes(t) && !ada.has(n)) ada.set(n, t); }
+      if (ada.size) return Response.json({ tag: [...ada] }, { headers: tajuk });
+    } catch (e) { console.warn('intonasi', model, String(e)); habis ||= kuota(e); }
+  }
+  return habis ? ralat('intonasi-kuota', 429) : ralat('intonasi', 502);
+}
+/** ElevenLabs: API key kekal dalam rahsia Cloudflare (ELEVENLABS). Jawapan dialirkan terus tanpa dibaca, supaya had CPU pelan percuma cukup. */
+const SUARA = { suara: 'v2/voices?page_size=100', model: 'v1/models', baki: 'v1/user/subscription' };
+async function suara(kunci, d) {
+  if (!kunci) return ralat('suara-belum', 503); let r; const kepala = { 'xi-api-key': kunci.trim() }, laluan = Object.hasOwn(SUARA, d.ambil) ? SUARA[d.ambil] : '';
+  try {
+    if (laluan) r = await fetch(`https://api.elevenlabs.io/${laluan}`, { headers: kepala });
+    else {
+      const teks = String(d.teks || ''), id = String(d.id || ''), model = String(d.model || ''); if (!teks.trim() || teks.length > 10000 || !/^[\w-]{5,60}$/.test(id) || !/^[\w-]{3,60}$/.test(model)) return ralat('suara-isi', 400);
+      const isi = { text: teks, model_id: model }; if (/^[a-z]{2}$/.test(d.bahasa || '')) isi.language_code = d.bahasa; if ([0, 0.5, 1].includes(d.stabil)) isi.voice_settings = { stability: d.stabil }; if (d.sebelum) isi.previous_text = String(d.sebelum).slice(-600); if (d.selepas) isi.next_text = String(d.selepas).slice(0, 600);
+      r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${id}/stream?output_format=mp3_44100_128`, { method: 'POST', headers: { ...kepala, 'Content-Type': 'application/json' }, body: JSON.stringify(isi) });
+    }
+  } catch { return ralat('suara', 502); }
+  if (r.ok) return new Response(r.body, { headers: { ...tajuk, 'Content-Type': laluan ? 'application/json' : 'audio/mpeg', 'Cache-Control': 'no-store' } });
+  const teksRalat = (await r.text().catch(() => '')).slice(0, 2000); console.warn('elevenlabs', r.status, teksRalat.slice(0, 300));
+  return /quota_exceeded|insufficient_credit/.test(teksRalat) ? ralat('suara-kuota', 402) : /missing_permissions/.test(teksRalat) ? ralat('suara-izin', 403) : r.status === 401 ? ralat('suara-kunci', 502) : r.status === 429 ? ralat('suara-had', 429) : /voice_not_found|voice_limit|not_allowed/.test(teksRalat) || r.status === 404 ? ralat('suara-tiada', 404) : ralat('suara', 502);
+}
 /** Telegram: token bot kekal dalam rahsia Cloudflare (TELEGRAM_BOT). App hanya menghantar teks dan id channel. */
 async function telegram(token, d) {
   if (!token) return ralat('telegram-belum', 503);
@@ -162,6 +197,8 @@ export default {
     if (Array.isArray(d?.maklumat)) return Response.json({ maklumat: await Promise.all(d.maklumat.slice(0, 10).map((x) => maklumat(String(x).slice(0, 300)))) }, { headers: tajuk });
     if (d?.ikon && typeof d.ikon === 'object') return Response.json(await cariIkon(d.ikon), { headers: tajuk }); // tidak menggunakan kuota AI
     if (typeof d?.gambarIkon === 'string') return gambarIkon(d.gambarIkon.slice(0, 1000));
+    if (d?.intonasi) return intonasi(env.AI, d.intonasi);
+    if (d?.suara && typeof d.suara === 'object') return suara(env.ELEVENLABS, d.suara);
     if (d?.telegram && typeof d.telegram === 'object') return telegram(env.TELEGRAM_BOT, d.telegram); // tidak menggunakan kuota AI
     const arahan = String(d?.arahan || '').trim().slice(0, 1500); const ikon = d?.mod === 'ikon';
     if (ikon ? !d.rujukan : !arahan) return ralat('arahan', 400);

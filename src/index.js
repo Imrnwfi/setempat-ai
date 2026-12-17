@@ -18,7 +18,7 @@ Keep everything the user asked for and never contradict it. If the user names a 
 If words must appear in the image, put them in double quotes exactly as the user wrote them and say where they are. Otherwise do not mention text at all. Malaysian places, food and clothes must be described accurately.
 Output only the prompt.`;
 async function kembangkan(ai, arahan) {
-  for (const model of ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fp8']) {
+  for (const model of ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fast']) {
     try {
       const r = await ai.run(model, { max_tokens: 420, temperature: 0.6, messages: [{ role: 'system', content: PENULIS }, { role: 'user', content: arahan }] }), t = String(r.response || '').trim();
       if (t.length > 40) return t;
@@ -28,7 +28,7 @@ async function kembangkan(ai, arahan) {
 }
 const KUNCI_LATAR = { hijau: 'vivid pure green #00B140', merah: 'vivid pure magenta #FF00C8' };
 async function arahanIkon(ai, ubah, kunci) {
-  if (ubah) try { ubah = String((await ai.run('@cf/meta/llama-3.1-8b-instruct-fp8', { max_tokens: 80, messages: [{ role: 'system', content: 'Translate this design change request to English. Output only the translation.' }, { role: 'user', content: ubah }] })).response || '').trim() || ubah; } catch { /* guna teks asal */ }
+  if (ubah) try { ubah = String((await ai.run('@cf/meta/llama-3.1-8b-instruct-fast', { max_tokens: 80, messages: [{ role: 'system', content: 'Translate this design change request to English. Output only the translation.' }, { role: 'user', content: ubah }] })).response || '').trim() || ubah; } catch { /* guna teks asal */ }
   return `Turn the flat icon in image 0 into one polished 3D icon. Keep the same symbol, the same parts, proportions, arrangement and colours, so it is instantly recognisable as the same icon. Give every shape real thickness with softly rounded bevelled edges, a smooth satin plastic surface, gentle highlights on the upper left edges and soft shading on the lower right, and slight depth between overlapping parts. ${ubah ? `Apply this change: ${ubah}. ` : ''}The camera looks straight at the icon from a very slight angle above. Neutral white studio light; the background does not tint the icon. The single icon is centred and fills about 80 percent of the square frame, with nothing else around it. The whole background is one perfectly flat, even ${KUNCI_LATAR[kunci] || KUNCI_LATAR.hijau}, with no gradient, no floor and no shadow. Do not add any text, letters or extra objects that are not in image 0. High-quality modern 3D app icon render.`;
 }
 async function jana(ai, prompt, [width, height], rujukan, gaya = true) {
@@ -129,22 +129,26 @@ async function gambarIkon(teks) {
 }
 /** Intonasi: AI hanya memilih tag bagi nombor ayat. Teks skrip tak pernah ditulis semula, jadi perkataan dan angka kekal. */
 const TAG = ['excited', 'curious', 'surprised', 'thoughtful', 'serious', 'warmly', 'reassuring', 'confident', 'concerned', 'playful', 'emphatic', 'chuckles', 'sighs', 'short pause'];
-const PENGARAH = `You direct a natural, friendly YouTube narrator. The script is usually in Malay. You get numbered sentences. Choose delivery tags for the sentences where the emotion or pace should change, about one sentence in three. Leave the rest untagged. Match the meaning: good news can be excited, a question can be curious, a risk or warning can be serious or concerned, advice can be warmly or reassuring. Use chuckles and sighs rarely. Never use the same tag twice in a row. Allowed tags: ${TAG.join(', ')}.
+const PENGARAH = `You direct a natural, friendly YouTube narrator. The script is usually in Malay. You get numbered sentences. Choose delivery tags for the sentences where the emotion or pace should change, about one sentence in three. Leave the rest untagged, but always tag at least one sentence, even when there is only one. Match the meaning: good news can be excited, a question can be curious, a risk or warning can be serious or concerned, advice can be warmly or reassuring. Use chuckles and sighs rarely. Never use the same tag twice in a row. Allowed tags: ${TAG.join(', ')}.
 Output only lines in the form number: tag. No other text.
 Example output:
 1: curious
 4: excited
 6: serious`;
 async function intonasi(ai, ayat) {
-  const s = (Array.isArray(ayat) ? ayat : []).slice(0, 40).map((x) => String(x).replace(/\s+/g, ' ').slice(0, 300)); if (!s.length) return ralat('arahan', 400); let habis = false;
-  for (const model of ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fp8']) {
+  const s = (Array.isArray(ayat) ? ayat : []).slice(0, 40).map((x) => String(x).replace(/\s+/g, ' ').slice(0, 300)); if (!s.length) return ralat('arahan', 400); let habis = false, jawab = false, butir = '';
+  for (const model of ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fast']) {
     try {
       const r = await ai.run(model, { max_tokens: 400, temperature: 0.4, messages: [{ role: 'system', content: PENGARAH }, { role: 'user', content: s.map((x, i) => `${i + 1}. ${x}`).join('\n') }] }), ada = new Map();
-      for (const m of String(r.response || '').matchAll(/^\W*(\d{1,2})\W+([a-z ]+?)\W*$/gim)) { const n = m[1] - 1, t = m[2].toLowerCase().trim(); if (n >= 0 && n < s.length && TAG.includes(t) && !ada.has(n)) ada.set(n, t); }
+      jawab = true;
+      for (const m of String(r?.response || r?.choices?.[0]?.message?.content || '').matchAll(/^\W*(\d{1,2})\W+([a-z][^\n]{0,40})$/gim)) { const n = m[1] - 1, t = m[2].toLowerCase().split(/[^a-z ]/)[0].trim(); if (n >= 0 && n < s.length && TAG.includes(t) && !ada.has(n)) ada.set(n, t); }
       if (ada.size) return Response.json({ tag: [...ada] }, { headers: tajuk });
-    } catch (e) { console.warn('intonasi', model, String(e)); habis ||= kuota(e); }
+    } catch (e) { console.warn('intonasi', model, String(e)); habis ||= kuota(e); butir = String(e?.message || e).slice(0, 120); }
   }
-  return habis ? ralat('intonasi-kuota', 429) : ralat('intonasi', 502);
+  if (jawab) { // AI menjawab tanpa tag yang sah: guna tanda baca, supaya skrip tetap dapat intonasi
+    const ada = s.flatMap((x, i) => (/\?["”')]*\s*$/.test(x) ? [[i, 'curious']] : /!["”')]*\s*$/.test(x) ? [[i, 'excited']] : [])); return Response.json({ tag: ada.length ? ada : [[0, 'warmly']] }, { headers: tajuk });
+  }
+  return habis ? ralat('intonasi-kuota', 429) : Response.json({ ralat: 'intonasi', butir }, { status: 502, headers: tajuk });
 }
 /** ElevenLabs: API key kekal dalam rahsia Cloudflare (ELEVENLABS). Jawapan dialirkan terus tanpa dibaca, supaya had CPU pelan percuma cukup. */
 const SUARA = { suara: 'v2/voices?page_size=100', model: 'v1/models', baki: 'v1/user/subscription' };

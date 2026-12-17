@@ -159,12 +159,16 @@ async function suara(kunci, d) {
     else {
       const teks = String(d.teks || ''), id = String(d.id || ''), model = String(d.model || ''); if (!teks.trim() || teks.length > 10000 || !/^[\w-]{5,60}$/.test(id) || !/^[\w-]{3,60}$/.test(model)) return ralat('suara-isi', 400);
       const isi = { text: teks, model_id: model }; if (/^[a-z]{2}$/.test(d.bahasa || '')) isi.language_code = d.bahasa; if ([0, 0.5, 1].includes(d.stabil)) isi.voice_settings = { stability: d.stabil }; if (d.sebelum) isi.previous_text = String(d.sebelum).slice(-600); if (d.selepas) isi.next_text = String(d.selepas).slice(0, 600);
-      r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${id}/stream?output_format=mp3_44100_128`, { method: 'POST', headers: { ...kepala, 'Content-Type': 'application/json' }, body: JSON.stringify(isi) });
+const hantar = (laluan, b) => fetch(`https://api.elevenlabs.io/v1/text-to-speech/${id}${laluan}?output_format=mp3_44100_128`, { method: 'POST', headers: { ...kepala, 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+      r = await hantar('/stream', isi);
+      if (r.status === 400 || r.status === 422) { const r2 = await hantar('', { text: teks, model_id: model }); if (r2.ok) r = r2; } // ada tetapan yang tak diterima model ini: cuba tanpa tetapan
     }
   } catch { return ralat('suara', 502); }
   if (r.ok) return new Response(r.body, { headers: { ...tajuk, 'Content-Type': laluan ? 'application/json' : 'audio/mpeg', 'Cache-Control': 'no-store' } });
-  const teksRalat = (await r.text().catch(() => '')).slice(0, 2000); console.warn('elevenlabs', r.status, teksRalat.slice(0, 300));
-  return /quota_exceeded|insufficient_credit/.test(teksRalat) ? ralat('suara-kuota', 402) : /missing_permissions/.test(teksRalat) ? ralat('suara-izin', 403) : r.status === 401 ? ralat('suara-kunci', 502) : r.status === 429 ? ralat('suara-had', 429) : /voice_not_found|voice_limit|not_allowed/.test(teksRalat) || r.status === 404 ? ralat('suara-tiada', 404) : ralat('suara', 502);
+  const isiRalat = (await r.text().catch(() => '')).slice(0, 2000); let d2 = {}; try { d2 = JSON.parse(isiRalat).detail || {}; } catch { /* bukan JSON */ } if (Array.isArray(d2)) d2 = { code: 'invalid_parameters', message: d2[0]?.msg };
+  const kod = `${d2.code || ''} ${d2.status || ''}`, butir = `${r.status} ${d2.code || d2.status || ''}: ${typeof d2 === 'string' ? d2 : d2.message || ''}`.replace(/sk_\w+/g, 'sk_...').slice(0, 220); console.warn('elevenlabs', butir);
+  const [k, s] = /quota_exceeded|insufficient_credit/.test(kod) ? ['suara-kuota', 402] : /missing_permissions|insufficient_permissions/.test(kod) ? [laluan ? 'suara-izin' : 'suara-izintts', 403] : /subscription|payment|feature_not|model_access/.test(kod) || r.status === 402 ? ['suara-pelan', 403] : /voice_not_found|voice_access|voice_limit|invalid_voice_id/.test(kod) || r.status === 404 ? ['suara-tiada', 404] : r.status === 401 ? ['suara-kunci', 502] : r.status === 429 ? ['suara-had', 429] : ['suara', 502];
+  return Response.json({ ralat: k, butir }, { status: s, headers: tajuk });
 }
 /** Telegram: token bot kekal dalam rahsia Cloudflare (TELEGRAM_BOT). App hanya menghantar teks dan id channel. */
 async function telegram(token, d) {

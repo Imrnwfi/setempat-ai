@@ -170,6 +170,19 @@ const hantar = (laluan, b) => fetch(`https://api.elevenlabs.io/v1/text-to-speech
   const [k, s] = /quota_exceeded|insufficient_credit/.test(kod) ? ['suara-kuota', 402] : /missing_permissions|insufficient_permissions/.test(kod) ? [laluan ? 'suara-izin' : 'suara-izintts', 403] : /subscription|payment|feature_not|model_access/.test(kod) || r.status === 402 ? ['suara-pelan', 403] : /voice_not_found|voice_access|voice_limit|invalid_voice_id/.test(kod) || r.status === 404 ? ['suara-tiada', 404] : r.status === 401 ? ['suara-kunci', 502] : r.status === 429 ? ['suara-had', 429] : ['suara', 502];
   return Response.json({ ralat: k, butir }, { status: s, headers: tajuk });
 }
+/** Hasil Auphonic: pelayar tak dibenarkan membaca fail itu sendiri, jadi ia dialirkan melalui sini tanpa disimpan. Key pengguna hanya dihantar kepada auphonic.com, bukan kepada pelayan storan selepasnya. */
+const hosAuphonic = (u) => u.protocol === 'https:' && !u.port && (u.hostname === 'auphonic.com' || u.hostname.endsWith('.auphonic.com'));
+async function audio(d) {
+  let u; const kunci = String(d.kunci || ''); try { u = new URL(String(d.url || '').slice(0, 2000)); } catch { return ralat('audio-isi', 400); } if (!hosAuphonic(u) || !/^\S{8,300}$/.test(kunci)) return ralat('audio-isi', 400);
+  try {
+    for (let i = 0; i < 5; i++) {
+      const r = await fetch(u.href, { redirect: 'manual', headers: hosAuphonic(u) ? { Authorization: `Bearer ${kunci}` } : {} });
+      if (r.status >= 300 && r.status < 400) { u = new URL(r.headers.get('Location') || '', u); if (!hosAuphonic(u) && !(u.protocol === 'https:' && u.hostname.endsWith('.amazonaws.com'))) return ralat('audio', 502); continue; }
+      if (!r.ok || /text\/html/i.test(r.headers.get('Content-Type') || '')) { console.warn('auphonic', r.status); return ralat('audio', 502); }
+      return new Response(r.body, { headers: { ...tajuk, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' } });
+    }
+  } catch { console.warn('auphonic terputus'); } return ralat('audio', 502);
+}
 /** Telegram: token bot kekal dalam rahsia Cloudflare (TELEGRAM_BOT). App hanya menghantar teks dan id channel. */
 async function telegram(token, d) {
   if (!token) return ralat('telegram-belum', 503);
@@ -207,6 +220,7 @@ export default {
     if (typeof d?.gambarIkon === 'string') return gambarIkon(d.gambarIkon.slice(0, 1000));
     if (d?.intonasi) return intonasi(env.AI, d.intonasi);
     if (d?.suara && typeof d.suara === 'object') return suara(env.ELEVENLABS, d.suara);
+    if (d?.audio && typeof d.audio === 'object') return audio(d.audio); // tidak menggunakan kuota AI
     if (d?.telegram && typeof d.telegram === 'object') return telegram(env.TELEGRAM_BOT, d.telegram); // tidak menggunakan kuota AI
     const arahan = String(d?.arahan || '').trim().slice(0, 1500); const ikon = d?.mod === 'ikon';
     if (ikon ? !d.rujukan : !arahan) return ralat('arahan', 400);

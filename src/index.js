@@ -183,6 +183,42 @@ async function audio(d) {
     }
   } catch { console.warn('auphonic terputus'); } return ralat('audio', 502);
 }
+/**
+ * Peringatan lewat post: menyimpan alamat notifikasi setiap device dan masanya, kemudian membangunkan telefon pada masa itu.
+ * Notifikasi dihantar kosong; tajuk video hanya ada dalam telefon. Pasangan kunci VAPID dijana sendiri di sini sekali sahaja.
+ */
+const b64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const hosPush = (t) => { try { const u = new URL(t); return u.protocol === 'https:' && !u.port && /(^|\.)(fcm\.googleapis\.com|push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com)$/.test(u.hostname) && t.length < 1000; } catch { return false; } };
+export class Peringatan {
+  constructor(state) { this.s = state.storage; }
+  async kunci() {
+    let k = await this.s.get('vapid'); if (k) return k; const p = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    k = { sulit: await crypto.subtle.exportKey('jwk', p.privateKey), awam: b64u(await crypto.subtle.exportKey('raw', p.publicKey)) }; await this.s.put('vapid', k); return k;
+  }
+  async bangunkan(langgan) {
+    const k = await this.kunci(), teks = (x) => b64u(new TextEncoder().encode(JSON.stringify(x))), isi = `${teks({ typ: 'JWT', alg: 'ES256' })}.${teks({ aud: new URL(langgan).origin, exp: Math.floor(Date.now() / 1000) + 43200, sub: `${ASAL}/setempat/` })}`;
+    const kunci = await crypto.subtle.importKey('jwk', k.sulit, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']), tanda = b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, kunci, new TextEncoder().encode(isi)));
+    const r = await fetch(langgan, { method: 'POST', headers: { Authorization: `vapid t=${isi}.${tanda}, k=${k.awam}`, TTL: '21600', Urgency: 'high' } }); if (!r.ok) console.warn('push', r.status); return r.status;
+  }
+  async setSemula() { let awal = Infinity; for (const x of (await this.s.list({ prefix: 'd:' })).values()) awal = Math.min(awal, x.masa[0]); if (awal < Infinity) await this.s.setAlarm(Math.max(awal, Date.now() + 1000)); else await this.s.deleteAlarm(); }
+  async fetch(req) {
+    const d = await req.json(); if (d.kunci) return Response.json({ kunci: (await this.kunci()).awam }); const id = `d:${b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(d.langgan)))}`;
+    if (d.uji) { let s = 0; try { s = await this.bangunkan(d.langgan); } catch { /* terputus */ } const ok = s >= 200 && s < 300; return Response.json(ok ? { hantar: true } : { ralat: 'peringatan-hantar' }, { status: ok ? 200 : 502 }); }
+    const kini = Date.now(), masa = [...new Set((Array.isArray(d.masa) ? d.masa : []).map(Number))].filter((t) => t > kini && t < kini + 400 * 864e5).sort((a, b) => a - b).slice(0, 60);
+    if (!masa.length) await this.s.delete(id); else { if (!await this.s.get(id) && (await this.s.list({ prefix: 'd:' })).size >= 20) return Response.json({ ralat: 'peringatan' }, { status: 429 }); await this.s.put(id, { langgan: d.langgan, masa }); }
+    await this.setSemula(); return Response.json({ jumlah: masa.length });
+  }
+  async alarm() {
+    const kini = Date.now() + 5000; for (const [id, x] of await this.s.list({ prefix: 'd:' })) {
+      if (x.masa[0] > kini) continue; let s = 0; try { s = await this.bangunkan(x.langgan); } catch { console.warn('push terputus'); }
+      const baki = x.masa.filter((t) => t > kini); if (s === 404 || s === 410 || !baki.length) await this.s.delete(id); else await this.s.put(id, { ...x, masa: baki }); // 404 dan 410: app dibuang atau notifikasi ditutup
+    } await this.setSemula();
+  }
+}
+async function peringatan(ruang, d) {
+  if (!ruang) return ralat('peringatan-belum', 503); if (!d.kunci && !hosPush(String(d.langgan || ''))) return ralat('peringatan-isi', 400);
+  const r = await ruang.get(ruang.idFromName('utama')).fetch('https://peringatan/', { method: 'POST', body: JSON.stringify(d) }); return new Response(r.body, { status: r.status, headers: { ...tajuk, 'Content-Type': 'application/json' } });
+}
 /** Telegram: token bot kekal dalam rahsia Cloudflare (TELEGRAM_BOT). App hanya menghantar teks dan id channel. */
 async function telegram(token, d) {
   if (!token) return ralat('telegram-belum', 503);
@@ -220,6 +256,7 @@ export default {
     if (typeof d?.gambarIkon === 'string') return gambarIkon(d.gambarIkon.slice(0, 1000));
     if (d?.intonasi) return intonasi(env.AI, d.intonasi);
     if (d?.suara && typeof d.suara === 'object') return suara(env.ELEVENLABS, d.suara);
+    if (d?.peringatan && typeof d.peringatan === 'object') return peringatan(env.PERINGATAN, d.peringatan); // tidak menggunakan kuota AI
     if (d?.audio && typeof d.audio === 'object') return audio(d.audio); // tidak menggunakan kuota AI
     if (d?.telegram && typeof d.telegram === 'object') return telegram(env.TELEGRAM_BOT, d.telegram); // tidak menggunakan kuota AI
     const arahan = String(d?.arahan || '').trim().slice(0, 1500); const ikon = d?.mod === 'ikon';

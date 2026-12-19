@@ -237,6 +237,27 @@ async function telegram(token, d) {
     return Response.json({ hantar: true }, { headers: tajuk });
   } catch (e) { if (e instanceof Response) return e; throw e; }
 }
+/**
+ * Berita tentang satu nama: Google News edisi Malaysia (Melayu dan Inggeris), dan Bing News jika Google menolak. Hanya tajuk, sumber, tarikh dan link dibaca.
+ * Memulangkan null jika tiada sumber yang menjawab, supaya app boleh membezakannya daripada tiada berita.
+ */
+const nyahkod = (t) => String(t || '').replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, '$1').replace(/&#(x?)([0-9a-f]+);/gi, (_, x, n) => { try { return String.fromCodePoint(parseInt(n, x ? 16 : 10)); } catch { return ''; } }).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+function bacaRss(xml) {
+  const s = []; for (const [, i] of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+    const ambil1 = (n) => nyahkod(i.match(new RegExp(`<${n}\\b[^>]*>([\\s\\S]*?)</${n}>`, 'i'))?.[1]), sumber = (ambil1('source') || ambil1('News:Source')).slice(0, 60), masa = Date.parse(ambil1('pubDate')); let tajukB = ambil1('title'), url = ambil1('link');
+    if (sumber && tajukB.endsWith(` - ${sumber}`)) tajukB = tajukB.slice(0, -sumber.length - 3); try { const u = new URL(url); if (/(^|\.)bing\.com$/.test(u.hostname) && u.searchParams.get('url')) url = u.searchParams.get('url'); url = new URL(url.replace(/^http:/, 'https:')).href; } catch { continue; }
+    if (tajukB && masa && url.startsWith('https://') && url.length < 1500) s.push({ tajuk: tajukB.slice(0, 220), url, sumber, masa });
+  } return s;
+}
+async function rss(url) {
+  try { const r = await fetch(url, { signal: AbortSignal.timeout(7000), cf: { cacheTtl: 1800, cacheEverything: true }, headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36' } }), t = await r.text(); if (r.ok && /<rss\b/i.test(t)) return bacaRss(t); console.warn('berita', new URL(url).hostname, r.status); } catch (e) { console.warn('berita', String(e)); } return null;
+}
+async function berita(nama) {
+  const petik = nama.split(/\s+(?:atau|or)\s+|,/i).map((x) => x.replace(/"/g, '').trim()).filter(Boolean).map((x) => `"${x}"`).join(' OR '), q = encodeURIComponent(`(${petik}) when:30d`), g = 'https://news.google.com/rss/search?q=';
+  let s = await Promise.all([rss(`${g}${q}&hl=ms&gl=MY&ceid=MY:ms`), rss(`${g}${q}&hl=en-MY&gl=MY&ceid=MY:en`)]); if (!s.some(Boolean)) s = [await rss(`https://www.bing.com/news/search?q=${encodeURIComponent(petik)}&format=rss&cc=MY`)];
+  if (!s.some(Boolean)) return null; const ada = new Set(); return s.flatMap((x) => x || []).sort((a, b) => b.masa - a.masa).filter((x) => !ada.has(x.url) && ada.add(x.url)).slice(0, 40);
+}
+
 const kuota = (e) => /neuron|daily|quota|4006/i.test(String(e?.message || e));
 
 export default {
@@ -250,6 +271,9 @@ export default {
     if (Array.isArray(d?.cari)) { // tidak menggunakan kuota AI
       const q = d.cari.map((x) => String(x).trim().slice(0, 80)).filter(Boolean).slice(0, 8), hasil = await Promise.all(q.map(cadangan));
       return hasil.some(Boolean) ? Response.json({ cadangan: hasil.map((x) => x || []) }, { headers: tajuk }) : ralat('carian', 502);
+    }
+    if (Array.isArray(d?.berita)) { // tidak menggunakan kuota AI
+      const q = d.berita.map((x) => String(x).trim().slice(0, 60)).filter(Boolean).slice(0, 6), hasil = await Promise.all(q.map(berita)); return hasil.some(Boolean) ? Response.json({ berita: hasil }, { headers: tajuk }) : ralat('berita', 502);
     }
     if (Array.isArray(d?.maklumat)) return Response.json({ maklumat: await Promise.all(d.maklumat.slice(0, 10).map((x) => maklumat(String(x).slice(0, 300)))) }, { headers: tajuk });
     if (d?.ikon && typeof d.ikon === 'object') return Response.json(await cariIkon(d.ikon), { headers: tajuk }); // tidak menggunakan kuota AI
